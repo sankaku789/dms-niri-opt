@@ -1,0 +1,364 @@
+diff --git a/core/Makefile b/core/Makefile
+index ef09fe3..0cc9675 100644
+--- a/core/Makefile
++++ b/core/Makefile
+@@ -44,7 +44,7 @@ endif
+ qtbase:
+ 	@test -f $(QTBASE_SRC)/CMakeLists.txt || { echo "dux-qt-base missing: run git submodule update --init"; exit 1; }
+ 	@test -f $(QTBASE_BUILD)/build.ninja || cmake -S $(QTBASE_SRC) -B $(QTBASE_BUILD) -GNinja -DCMAKE_BUILD_TYPE=Release \
+-		-DDISTRIBUTOR=$(BINARY_NAME)-source -DGIT_REVISION=$$(git -C $(QTBASE_SRC) rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
++		-DUSE_JEMALLOC=OFF -DDISTRIBUTOR=$(BINARY_NAME)-source -DGIT_REVISION=$$(git -C $(QTBASE_SRC) rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
+ 	cmake --build $(QTBASE_BUILD)
+ 	@mkdir -p $(QTBASE_EMBED_DIR)
+ 	@strip --strip-unneeded -o $(QTBASE_EMBED_DIR)/libdux-qt-base.so.0 $(QTBASE_LIB)
+diff --git a/core/internal/launcher/compositor.go b/core/internal/launcher/compositor.go
+index 5bd8b68..4dcd242 100644
+--- a/core/internal/launcher/compositor.go
++++ b/core/internal/launcher/compositor.go
+@@ -114,7 +114,7 @@ func buildNiriPlan(configPath, qsCmd string) (launchPlan, error) {
+ 		}
+ 		fmt.Fprintf(&builder, "\ninclude %q\n", overrideFile)
+ 	}
+-	fmt.Fprintf(&builder, "\nspawn-at-startup \"sh\" \"-c\" \"%s; niri msg action quit --skip-confirmation\"\n", qsCmd)
++	fmt.Fprintf(&builder, "\nspawn-at-startup \"sh\" \"-c\" \"sh -c 'DMS_GREETER_QS_PID=$$ exec \\\"$@\\\"' _ %s; niri msg action quit --skip-confirmation\"\n", qsCmd)
+ 
+ 	tempConfig, err := writeTempConfig(builder.String(), "")
+ 	if err != nil {
+diff --git a/core/internal/launcher/launcher.go b/core/internal/launcher/launcher.go
+index c8cb40e..8ebeaba 100644
+--- a/core/internal/launcher/launcher.go
++++ b/core/internal/launcher/launcher.go
+@@ -4,12 +4,10 @@
+ package launcher
+ 
+ import (
+-	"context"
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+-	"time"
+ 
+ 	"github.com/duxlabs-dev/dux-go/qtbase"
+ )
+@@ -175,11 +173,6 @@ func uiCommand(opts Options) (string, error) {
+ 	if _, err := qtbase.Locate(opts.QtBase); err != nil {
+ 		return "", err
+ 	}
+-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+-	defer cancel()
+-	if output, err := qtbase.Command(ctx, "--version").CombinedOutput(); err != nil {
+-		return "", fmt.Errorf("runtime unavailable: %w: %s", err, strings.TrimSpace(string(output)))
+-	}
+ 	exe, err := os.Executable()
+ 	if err != nil {
+ 		return "", err
+diff --git a/core/internal/launcher/niri_test.go b/core/internal/launcher/niri_test.go
+new file mode 100644
+index 0000000..7a19720
+--- /dev/null
++++ b/core/internal/launcher/niri_test.go
+@@ -0,0 +1,31 @@
++package launcher
++
++import (
++	"os"
++	"strings"
++	"testing"
++)
++
++func TestBuildNiriPlanExportsQsPidAndQuits(t *testing.T) {
++	plan, err := buildNiriPlan("", "/usr/bin/dms-greeter qs -p /tmp/shell")
++	if err != nil {
++		if strings.Contains(err.Error(), "was not found in PATH") {
++			t.Skip("niri binary not installed in test environment")
++		}
++		t.Fatalf("buildNiriPlan failed: %v", err)
++	}
++	if len(plan.argv) != 3 || plan.argv[0] != "niri" || plan.argv[1] != "-c" {
++		t.Fatalf("unexpected argv: %v", plan.argv)
++	}
++	defer os.Remove(plan.argv[2])
++
++	data, err := os.ReadFile(plan.argv[2])
++	if err != nil {
++		t.Fatalf("reading generated config: %v", err)
++	}
++	content := string(data)
++	want := `spawn-at-startup "sh" "-c" "sh -c 'DMS_GREETER_QS_PID=$$ exec \"$@\"' _ /usr/bin/dms-greeter qs -p /tmp/shell; niri msg action quit --skip-confirmation"`
++	if !strings.Contains(content, want) {
++		t.Fatalf("generated niri config missing expected spawn-at-startup line.\ngot:\n%s\nwant substring:\n%s", content, want)
++	}
++}
+diff --git a/quickshell/Modules/Greetd/GreetdMemory.qml b/quickshell/Modules/Greetd/GreetdMemory.qml
+index a4b44c7..1f722f3 100644
+--- a/quickshell/Modules/Greetd/GreetdMemory.qml
++++ b/quickshell/Modules/Greetd/GreetdMemory.qml
+@@ -78,48 +78,71 @@ Singleton {
+         memoryFileView.setText(JSON.stringify(memory, null, 2));
+     }
+ 
+-    function setLastSession(id, desktopId, username) {
++    function _applyLastSession(id, desktopId, username) {
+         if (!rememberLastSession) {
+             if (lastSessionId !== "" || lastSessionDesktopId !== "" || Object.keys(userSessions).length > 0) {
+                 lastSessionId = "";
+                 lastSessionDesktopId = "";
+                 userSessions = {};
+-                saveMemory();
++                return true;
+             }
+-            return;
++            return false;
+         }
+-        lastSessionId = id || "";
+-        lastSessionDesktopId = desktopId || "";
+-        if (!lastSessionId)
+-            lastSessionDesktopId = "";
+-        if (username && lastSessionId) {
+-            const sessions = Object.assign({}, userSessions);
+-            sessions[username] = {
+-                sessionId: lastSessionId,
+-                desktopId: lastSessionDesktopId
+-            };
+-            userSessions = sessions;
++        const nextId = id || "";
++        const nextDesktopId = nextId ? (desktopId || "") : "";
++        let dirty = lastSessionId !== nextId || lastSessionDesktopId !== nextDesktopId;
++        lastSessionId = nextId;
++        lastSessionDesktopId = nextDesktopId;
++        if (username && nextId) {
++            const prev = userSessions[username];
++            if (!prev || prev.sessionId !== nextId || prev.desktopId !== nextDesktopId) {
++                const sessions = Object.assign({}, userSessions);
++                sessions[username] = {
++                    sessionId: nextId,
++                    desktopId: nextDesktopId
++                };
++                userSessions = sessions;
++                dirty = true;
++            }
+         }
+-        saveMemory();
++        return dirty;
++    }
++
++    function _applyLastSuccessfulUser(username) {
++        const nextUser = rememberLastUser ? (username || "") : "";
++        if (lastSuccessfulUser === nextUser)
++            return false;
++        lastSuccessfulUser = nextUser;
++        return true;
++    }
++
++    function setLastSession(id, desktopId, username) {
++        if (_applyLastSession(id, desktopId, username))
++            saveMemory();
+     }
+ 
+     function setLastSuccessfulUser(username) {
+-        if (!rememberLastUser) {
+-            if (lastSuccessfulUser !== "") {
+-                lastSuccessfulUser = "";
+-                saveMemory();
+-            }
+-            return;
+-        }
+-        lastSuccessfulUser = username || "";
+-        saveMemory();
++        if (_applyLastSuccessfulUser(username))
++            saveMemory();
++    }
++
++    // Applies both session and user updates and performs at most one synchronous write if anything changed.
++    function commitLoginState(saveSession, sessionId, desktopId, saveUser, username) {
++        const sessionDirty = saveSession
++            ? _applyLastSession(sessionId, desktopId, username)
++            : (lastSessionId !== "" || lastSessionDesktopId !== "" ? _applyLastSession("", "", "") : false);
++        const userDirty = saveUser
++            ? _applyLastSuccessfulUser(username)
++            : (lastSuccessfulUser !== "" ? _applyLastSuccessfulUser("") : false);
++        if (sessionDirty || userDirty)
++            saveMemory();
+     }
+ 
+     FileView {
+         id: memoryFileView
+         path: root.memoryFile
+         blockLoading: false
+-        blockWrites: false
++        blockWrites: true
+         atomicWrites: true
+         watchChanges: false
+         printErrors: false
+diff --git a/quickshell/Modules/Greetd/GreeterContent.qml b/quickshell/Modules/Greetd/GreeterContent.qml
+index 6af4163..7b6d4aa 100644
+--- a/quickshell/Modules/Greetd/GreeterContent.qml
++++ b/quickshell/Modules/Greetd/GreeterContent.qml
+@@ -692,6 +692,12 @@ Item {
+         id: greeterAutoLoginPendingProcess
+         command: ["sh", "-c", "mkdir -p $(dirname " + JSON.stringify((Quickshell.env("DMS_GREET_CFG_DIR") || "/var/cache/dms-greeter") + "/.local/state/auto-login-sync-pending") + ") && touch " + JSON.stringify((Quickshell.env("DMS_GREET_CFG_DIR") || "/var/cache/dms-greeter") + "/.local/state/auto-login-sync-pending")]
+         running: false
++        onExited: {
++            if (root.pendingLaunchCommand) {
++                memoryFlushTimer.stop();
++                root.launchPendingSession();
++            }
++        }
+     }
+ 
+     Process {
+@@ -828,7 +834,7 @@ Item {
+         screenName: root.screen?.name ?? ""
+         blur: Theme.lockScreenBlur
+         blurMax: Theme.lockScreenBlurMax
+-        visible: root.wallpaperSource === "" || wallpaperBackground.status === Image.Error
++        visible: root.wallpaperSource === "" || wallpaperBackground.status !== Image.Ready
+     }
+ 
+     Image {
+@@ -839,7 +845,7 @@ Item {
+         sourceSize: Qt.size(root.textureWidth, root.textureHeight)
+         fillMode: Theme.getFillMode(root.wallpaperFillModeName)
+         smooth: true
+-        asynchronous: false
++        asynchronous: true
+         cache: true
+         visible: source !== ""
+         layer.enabled: true
+@@ -1163,24 +1169,33 @@ Item {
+ 
+             GreeterState.unlocking = true;
+             launchTimeout.restart();
+-            if (GreetdSettings.rememberLastSession) {
+-                GreetdMemory.setLastSession(sessionPath, sessionDesktopId, GreeterState.username);
+-            } else if (GreetdMemory.lastSessionId || GreetdMemory.lastSessionDesktopId) {
+-                GreetdMemory.setLastSession("", "");
+-            }
+-            if (GreetdSettings.rememberLastUser) {
+-                GreetdMemory.setLastSuccessfulUser(GreeterState.username);
+-            } else if (GreetdMemory.lastSuccessfulUser) {
+-                GreetdMemory.setLastSuccessfulUser("");
+-            }
+-            if (root.autoLoginOnSuccess)
+-                greeterAutoLoginPendingProcess.running = true;
++            GreetdMemory.commitLoginState(
++                GreetdSettings.rememberLastSession,
++                sessionPath,
++                sessionDesktopId,
++                GreetdSettings.rememberLastUser,
++                GreeterState.username
++            );
+             pendingLaunchCommand = sessionCmd;
+             pendingLaunchSessionId = sessionDesktopId;
+             pendingLaunchEnv = sessionLaunchEnv(sessionDesktopId, sessionDesktopNames).concat(["DMS_GREETER_AUTH_TIME=" + Math.floor(Date.now() / 1000)]);
+             if (Quickshell.env("DMS_VOID") === "1")
+                 pendingLaunchEnv.push("LIBSEAT_BACKEND=logind");
+-            memoryFlushTimer.restart();
++            if (root.autoLoginOnSuccess) {
++                greeterAutoLoginPendingProcess.running = true;
++                memoryFlushTimer.restart();
++            } else {
++                launchPendingSession();
++            }
++        }
++
++        function onLaunched() {
++            if (!CompositorService.isNiri)
++                return;
++            const qsPid = Quickshell.env("DMS_GREETER_QS_PID");
++            if (!qsPid)
++                return;
++            Quickshell.execDetached(["sh", "-c", 'niri msg action quit --skip-confirmation >/dev/null 2>&1 & kill -9 "$1" 2>/dev/null; wait', "_", qsPid]);
+         }
+ 
+         function onAuthFailure(message) {
+@@ -1221,23 +1236,27 @@ Item {
+         }
+     }
+ 
++    function launchPendingSession() {
++        if (!pendingLaunchCommand)
++            return;
++        const sessionCommand = pendingLaunchCommand;
++        const sessionId = pendingLaunchSessionId;
++        const launchEnv = pendingLaunchEnv;
++        pendingLaunchCommand = "";
++        pendingLaunchSessionId = "";
++        pendingLaunchEnv = [];
++        const sessionArgs = sessionCommand.trim().split(/\s+/);
++        const launchArgs = sessionId ? [Quickshell.env("DMS_GREETER_BIN") || "dms-greeter", "launch-session", "--session-id", sessionId] : sessionArgs;
++        const needsVoidDbusSession = Quickshell.env("DMS_VOID") === "1" && !Quickshell.env("DBUS_SESSION_BUS_ADDRESS") && sessionArgs[0] !== "dbus-run-session";
++        const cmd = needsVoidDbusSession ? ["dbus-run-session"].concat(launchArgs) : launchArgs;
++        const fastNiriExit = CompositorService.isNiri && !!Quickshell.env("DMS_GREETER_QS_PID");
++        Greetd.launch(cmd, launchEnv, !fastNiriExit);
++    }
++
+     Timer {
+         id: memoryFlushTimer
+         interval: memoryFlushDelayMs
+-        onTriggered: {
+-            if (!pendingLaunchCommand)
+-                return;
+-            const sessionCommand = pendingLaunchCommand;
+-            const sessionId = pendingLaunchSessionId;
+-            const launchEnv = pendingLaunchEnv;
+-            pendingLaunchCommand = "";
+-            pendingLaunchSessionId = "";
+-            pendingLaunchEnv = [];
+-            const sessionArgs = sessionCommand.trim().split(/\s+/);
+-            const launchArgs = sessionId ? [Quickshell.env("DMS_GREETER_BIN") || "dms-greeter", "launch-session", "--session-id", sessionId] : sessionArgs;
+-            const needsVoidDbusSession = Quickshell.env("DMS_VOID") === "1" && !Quickshell.env("DBUS_SESSION_BUS_ADDRESS") && sessionArgs[0] !== "dbus-run-session";
+-            Greetd.launch(needsVoidDbusSession ? ["dbus-run-session"].concat(launchArgs) : launchArgs, launchEnv);
+-        }
++        onTriggered: root.launchPendingSession()
+     }
+ 
+     Timer {
+diff --git a/quickshell/Services/AudioService.qml b/quickshell/Services/AudioService.qml
+index fea56a6..bbab132 100644
+--- a/quickshell/Services/AudioService.qml
++++ b/quickshell/Services/AudioService.qml
+@@ -8,7 +8,10 @@ import Quickshell.Services.Pipewire
+ Singleton {
+     id: root
+ 
+-    readonly property PwNode sink: Pipewire.defaultAudioSink
++    // Avoid socket-activating pipewire/wireplumber (and Bluetooth A2DP endpoints)
++    // under the greeter user unless explicitly opted in.
++    readonly property bool audioEnabled: Quickshell.env("DMS_GREET_ENABLE_AUDIO") === "1"
++    readonly property var sink: audioEnabled ? Pipewire.defaultAudioSink : null
+     readonly property bool sinkSilent: !!sink?.audio && (sink.audio.muted || sink.audio.volume === 0)
+     readonly property string sinkVolumeIconName: {
+         const audio = sink?.audio;
+@@ -21,7 +24,11 @@ Singleton {
+         return audio.volume * 100 < 33 ? "volume_down" : "volume_up";
+     }
+ 
+-    PwObjectTracker {
+-        objects: root.sink ? [root.sink] : []
++    LazyLoader {
++        active: root.audioEnabled
++
++        PwObjectTracker {
++            objects: root.sink ? [root.sink] : []
++        }
+     }
+ }
+diff --git a/quickshell/shell.qml b/quickshell/shell.qml
+index 2ad356d..6227d05 100644
+--- a/quickshell/shell.qml
++++ b/quickshell/shell.qml
+@@ -15,6 +15,12 @@ import qs.Services
+ ShellRoot {
+     id: root
+ 
++    Binding {
++        target: Quickshell
++        property: "watchFiles"
++        value: Quickshell.env("DMS_GREETER_WATCH_FILES") === "1"
++    }
++
+     Component.onCompleted: {
+         DC.Style.theme = Theme;
+         DC.Style.settings = SettingsData;

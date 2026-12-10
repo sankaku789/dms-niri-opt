@@ -1,0 +1,9 @@
+# makepkg build artifacts
+*/src/
+*/pkg/
+*/dux-shell/
+*/dux-greeter/
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.pkg.tar
+*.log

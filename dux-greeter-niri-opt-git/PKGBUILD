@@ -1,0 +1,46 @@
+pkgname=dux-greeter-niri-opt-git
+pkgver=0
+pkgrel=1
+pkgdesc='Dux Greeter for greetd with niri fast teardown optimizations (patch-based, system dux-qt-base)'
+arch=('x86_64')
+url='https://github.com/duxlabs-dev/dux-greeter'
+license=('MIT')
+depends=('dux-qt-base' 'greetd')
+makedepends=('go' 'git')
+provides=('dux-greeter' 'dms-greeter')
+conflicts=('dux-greeter' 'dux-greeter-git' 'dms-greeter' 'dms-greeter-git')
+# Pin to verified upstream base if HEAD drifts:
+# source=("dux-greeter::git+https://github.com/duxlabs-dev/dux-greeter.git#commit=3e99d86"
+source=("dux-greeter::git+https://github.com/duxlabs-dev/dux-greeter.git"
+        "niri-opt.patch")
+sha256sums=('SKIP' 'SKIP')
+
+pkgver() {
+  cd "$srcdir/dux-greeter"
+  local base count hash
+  base=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo 0.0.0)
+  count=$(git rev-list --count HEAD)
+  hash=$(git rev-parse --short=8 HEAD)
+  printf '%s.r%s.g%s' "$base" "$count" "$hash"
+}
+
+prepare() {
+  cd "$srcdir/dux-greeter"
+  if ! git apply --check --reverse "$srcdir/niri-opt.patch" 2>/dev/null; then
+    git apply "$srcdir/niri-opt.patch"
+  fi
+  git submodule update --init --depth 1 dux-qml-common
+}
+
+build() {
+  cd "$srcdir/dux-greeter"
+  make -C core all QTBASE=0
+}
+
+package() {
+  cd "$srcdir/dux-greeter"
+  make -C core install DESTDIR="$pkgdir" PREFIX=/usr
+  install -Dm644 assets/systemd/sysusers-dms-greeter.conf "$pkgdir/usr/lib/sysusers.d/dms-greeter.conf"
+  install -Dm644 assets/systemd/tmpfiles-dms-greeter.conf "$pkgdir/usr/lib/tmpfiles.d/dms-greeter.conf"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

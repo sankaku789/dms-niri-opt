@@ -1,0 +1,50 @@
+pkgname=dms-niri-opt-git
+pkgver=0
+pkgrel=1
+pkgdesc='Dux Modular Shell with niri startup optimizations (patch-based, system dux-qt-base)'
+arch=('x86_64')
+url='https://github.com/duxlabs-dev/dux-shell'
+license=('MIT')
+depends=('dux-qt-base')
+makedepends=('go' 'git')
+provides=('dms' 'dms-shell')
+conflicts=('dms' 'dms-git' 'dms-shell' 'dms-shell-bin' 'dms-shell-git')
+# Pin to verified upstream base if HEAD drifts:
+# source=("dux-shell::git+https://github.com/duxlabs-dev/dux-shell.git#commit=8f0b24508c5c86ac2dfe1dc8d30bfbc387b81ae9"
+source=("dux-shell::git+https://github.com/duxlabs-dev/dux-shell.git"
+        "niri-opt.patch")
+sha256sums=('SKIP' 'SKIP')
+
+pkgver() {
+  cd "$srcdir/dux-shell"
+  local base count hash
+  base=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo 0.0.0)
+  count=$(git rev-list --count HEAD)
+  hash=$(git rev-parse --short=8 HEAD)
+  printf '%s.r%s.g%s' "$base" "$count" "$hash"
+}
+
+prepare() {
+  cd "$srcdir/dux-shell"
+  if ! git apply --check --reverse "$srcdir/niri-opt.patch" 2>/dev/null; then
+    git apply "$srcdir/niri-opt.patch"
+  fi
+  git submodule update --init --depth 1 dux-qml-common
+}
+
+build() {
+  cd "$srcdir/dux-shell"
+  make -C core build-distro QTBASE=0
+}
+
+package() {
+  cd "$srcdir/dux-shell"
+  install -Dm755 core/bin/dms "$pkgdir/usr/bin/dms"
+  install -Dm644 assets/systemd/dms.service "$pkgdir/usr/lib/systemd/user/dms.service"
+  install -Dm644 assets/dev.duxlabs.shell.desktop "$pkgdir/usr/share/applications/dev.duxlabs.shell.desktop"
+  install -Dm644 assets/dev.duxlabs.shell.notepad.desktop "$pkgdir/usr/share/applications/dev.duxlabs.shell.notepad.desktop"
+  install -Dm644 assets/dms-open.desktop "$pkgdir/usr/share/applications/dms-open.desktop"
+  install -Dm644 assets/dev.duxlabs.shell.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.duxlabs.shell.svg"
+  install -Dm644 assets/duxlogo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/duxlogo.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
