@@ -1,5 +1,5 @@
 pkgname=dux-greeter-niri-opt-git
-pkgver=0
+pkgver=2.1.0.r156.g3e99d862
 pkgrel=1
 pkgdesc='Dux Greeter for greetd with niri fast teardown optimizations (patch-based, system dux-qt-base)'
 arch=('x86_64')
@@ -9,9 +9,7 @@ depends=('dux-qt-base' 'greetd')
 makedepends=('go' 'git')
 provides=('dux-greeter' 'dms-greeter')
 conflicts=('dux-greeter' 'dux-greeter-git' 'dms-greeter' 'dms-greeter-git')
-# Pin to verified upstream base if HEAD drifts:
-# source=("dux-greeter::git+https://github.com/duxlabs-dev/dux-greeter.git#commit=3e99d86"
-source=("dux-greeter::git+https://github.com/duxlabs-dev/dux-greeter.git"
+source=("dux-greeter::git+https://github.com/duxlabs-dev/dux-greeter.git#commit=3e99d86"
         "niri-opt.patch")
 sha256sums=('SKIP' 'SKIP')
 
@@ -27,7 +25,7 @@ pkgver() {
 prepare() {
   cd "$srcdir/dux-greeter"
   if ! git apply --check --reverse "$srcdir/niri-opt.patch" 2>/dev/null; then
-    git apply "$srcdir/niri-opt.patch"
+    git apply --whitespace=nowarn "$srcdir/niri-opt.patch"
   fi
   git submodule update --init --depth 1 dux-qml-common
 }

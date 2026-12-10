@@ -1,5 +1,5 @@
 pkgname=dms-niri-opt-git
-pkgver=0
+pkgver=2.1.0.r6022.g8f0b2450
 pkgrel=1
 pkgdesc='Dux Modular Shell with niri startup optimizations (patch-based, system dux-qt-base)'
 arch=('x86_64')
@@ -9,9 +9,7 @@ depends=('dux-qt-base')
 makedepends=('go' 'git')
 provides=('dms' 'dms-shell')
 conflicts=('dms' 'dms-git' 'dms-shell' 'dms-shell-bin' 'dms-shell-git')
-# Pin to verified upstream base if HEAD drifts:
-# source=("dux-shell::git+https://github.com/duxlabs-dev/dux-shell.git#commit=8f0b24508c5c86ac2dfe1dc8d30bfbc387b81ae9"
-source=("dux-shell::git+https://github.com/duxlabs-dev/dux-shell.git"
+source=("dux-shell::git+https://github.com/duxlabs-dev/dux-shell.git#commit=8f0b24508c5c86ac2dfe1dc8d30bfbc387b81ae9"
         "niri-opt.patch")
 sha256sums=('SKIP' 'SKIP')
 
@@ -27,7 +25,7 @@ pkgver() {
 prepare() {
   cd "$srcdir/dux-shell"
   if ! git apply --check --reverse "$srcdir/niri-opt.patch" 2>/dev/null; then
-    git apply "$srcdir/niri-opt.patch"
+    git apply --whitespace=nowarn "$srcdir/niri-opt.patch"
   fi
   git submodule update --init --depth 1 dux-qml-common
 }
